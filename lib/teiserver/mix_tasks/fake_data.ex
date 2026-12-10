@@ -7,6 +7,7 @@ defmodule Mix.Tasks.Teiserver.Fakedata do
 
   alias Ecto.Multi
   alias Teiserver.Account
+  alias Teiserver.Account.SmurfKey
   alias Teiserver.Account.User
   alias Teiserver.Battle
   alias Teiserver.Battle.MatchLib
@@ -56,6 +57,9 @@ defmodule Mix.Tasks.Teiserver.Fakedata do
     # Add fake playtime data to all our non-bot users
     Mix.Task.run("teiserver.fake_playtime")
 
+    # Interlinked smurf-key clusters for manual testing of the smurf search page
+    make_smurf_clusters()
+
     :timer.sleep(50)
 
     IO.puts(
@@ -69,8 +73,8 @@ defmodule Mix.Tasks.Teiserver.Fakedata do
         name: "root",
         email: "root@teiserver.local",
         password: Account.spring_md5_password("password"),
-        roles: ["Server", "Verified"],
-        permissions: ["Server"],
+        roles: ["Server", "Verified", "Admin"],
+        permissions: ["Server", "Admin"],
         icon: "fa-solid fa-power-off",
         colour: "#00AA00",
         data: %{
@@ -508,6 +512,234 @@ defmodule Mix.Tasks.Teiserver.Fakedata do
   end
 
   # This allows us to round off microseconds and convert datetime to naive_datetime
+  # --------------------------------------------------------------------------
+  # Smurf key clusters
+  #
+  # Creates deliberately interlinked accounts with smurf keys so the
+  # moderation smurf search page can be tested by hand. Named clusters cover
+  # distinct matching scenarios (full clones, partial hardware overlap,
+  # ip-only groups, bridges, clean controls); on top of that every
+  # non-control account owns several further "key sets" drawn from shared
+  # pools - other machine key pairs and other ips - so accounts intersect
+  # with many other players across several key types.
+  #
+  # Only hw1, hw2 and ip keys are seeded, and ALL values are deliberately
+  # recognisable placeholders (hw1_1, hw2_1, 192.168.x.x). The real key
+  # formats, the raw hardware information keys derive from, and how they
+  # are computed are internal - fakedata must never mirror them.
+  #
+  # Each set gets its own last_updated timestamp spread over the past months
+  # (base set newest, extra sets progressively older) so the "matching
+  # against" dates read plausibly and key-level toggling can be judged.
+  #
+  # Randomness is seeded, so the graph is reproducible across re-seeds and
+  # the expectations in ai_agent_information/smurf_page_improvements.md hold.
+  # --------------------------------------------------------------------------
+
+  # A "machine" is just a placeholder hw1/hw2 value pair
+  defp hw_pair(hw1, hw2), do: %{hw1: hw1, hw2: hw2}
+
+  defp insert_smurf_key_at(user_id, type_name, value, %DateTime{} = at) do
+    type_id = Account.get_or_add_smurf_key_type(type_name)
+
+    %SmurfKey{}
+    |> SmurfKey.changeset(%{
+      user_id: user_id,
+      value: value,
+      type_id: type_id,
+      last_updated: at
+    })
+    |> Repo.insert!()
+  end
+
+  # Timestamps for set index k: set 0 is days old, each further set about a
+  # month older, with jitter that keeps the per-user ordering intact
+  defp set_timestamp(now, set_index) do
+    now
+    |> DateTime.shift(day: -(set_index * 32 + :rand.uniform(15)))
+    |> DateTime.shift(minute: -:rand.uniform(20_000))
+    |> DateTime.truncate(:second)
+  end
+
+  defp make_smurf_clusters do
+    # Fixed seed keeps the generated graph stable across re-seeds
+    :rand.seed(:exsss, {20_261_210, 112_235, 812_847})
+
+    now = DateTime.utc_now()
+
+    root_pw =
+      Account.get_user_by_email("root@teiserver.local")
+      |> Map.get(:password)
+
+    clone_machine = hw_pair("hw1_1", "hw2_1")
+    cafe_machine = hw_pair("hw1_5", "hw2_4")
+
+    # a/b identical; c differs in hw1 only, so hw2 still matches a/b
+    # (partial hardware overlap test)
+    partial_machine_ab = hw_pair("hw1_2", "hw2_2")
+    partial_machine_c = hw_pair("hw1_3", "hw2_2")
+
+    unique_machine = fn i -> hw_pair("hw1_u#{i}", "hw2_u#{i}") end
+
+    # Fake LAN addresses, clearly non-real
+    unique_ip = fn i -> "192.168.199.#{rem(i, 200) + 10}" end
+
+    cluster_members =
+      List.flatten([
+        # Three accounts, one machine, one household ip
+        for(i <- 1..3, do: {"FullClone_#{i}", clone_machine, "192.168.100.1"}),
+
+        # a + b identical, c shares only hw2
+        [
+          {"PartialHW_a", partial_machine_ab, "192.168.100.2"},
+          {"PartialHW_b", partial_machine_ab, "192.168.100.2"},
+          {"PartialHW_c", partial_machine_c, "192.168.100.3"}
+        ],
+
+        # Four distinct machines behind a single shared (NAT) ip
+        for(i <- 1..4, do: {"NatHousehold_#{i}", unique_machine.(i), "192.168.0.55"}),
+
+        # Eight accounts sharing one internet cafe machine, separate ips
+        for(i <- 1..8, do: {"InternetCafe_#{i}", cafe_machine, "192.168.100.#{20 + i}"}),
+
+        # Bridge accounts share the cafe hardware; Bridge_x additionally
+        # shares the household ip, interlinking the two clusters
+        [
+          {"Bridge_x", cafe_machine, "192.168.0.55"},
+          {"Bridge_y", cafe_machine, "192.168.100.99"}
+        ],
+
+        # Control accounts: one clean set each, share nothing with anybody
+        for(
+          i <- 1..12,
+          do:
+            {"LoneWolf_" <> String.pad_leading("#{i}", 2, "0"), unique_machine.(200 + i),
+             unique_ip.(200 + i)}
+        )
+      ])
+
+    # Shared pools for the extra key sets: {value, intended user count}.
+    # High-count values create the "matched with many other players" hubs.
+    machine_pool = [
+      {hw_pair("hw1_p1", "hw2_p1"), 10},
+      {hw_pair("hw1_p2", "hw2_p2"), 8},
+      {hw_pair("hw1_p3", "hw2_p3"), 6},
+      {hw_pair("hw1_p4", "hw2_p4"), 5},
+      {hw_pair("hw1_p5", "hw2_p5"), 4},
+      {hw_pair("hw1_p6", "hw2_p6"), 4},
+      {hw_pair("hw1_p7", "hw2_p7"), 3},
+      {hw_pair("hw1_p8", "hw2_p8"), 3}
+    ]
+
+    ip_pool = [
+      {"192.168.1.10", 8},
+      {"192.168.1.11", 7},
+      {"192.168.1.12", 6},
+      {"192.168.1.13", 5},
+      {"192.168.1.14", 4},
+      {"192.168.1.15", 4},
+      {"192.168.1.16", 3}
+    ]
+
+    expand = fn pool ->
+      pool
+      |> Enum.flat_map(fn {item, count} -> List.duplicate(item, count) end)
+      |> Enum.shuffle()
+      |> Stream.cycle()
+      |> Enum.take(400)
+    end
+
+    machine_draws = expand.(machine_pool)
+    ip_draws = expand.(ip_pool)
+
+    cluster_members
+    |> Enum.with_index()
+    |> Enum.each(fn {{name, machine, ip}, index} ->
+      control? = String.starts_with?(name, "LoneWolf")
+
+      {:ok, user} =
+        Account.create_user(%{
+          name: name,
+          email: "#{String.downcase(name)}@example.com",
+          password: root_pw,
+          roles: ["Verified"],
+          permissions: [],
+          icon: "fa-solid #{StylingHelper.random_icon()}",
+          colour: StylingHelper.random_colour(),
+          data: %{
+            lobby_client: "FakeData",
+            bot: false
+          }
+        })
+
+      Account.update_user_stat(user.id, %{"last_ip" => ip})
+
+      # Winrate/recent columns read these stats, which are normally computed
+      # by RecalculateUserCacheTask; seed plausible values so they have data
+      Account.update_user_stat(user.id, %{
+        "win_rate.team" => Float.round(25 + :rand.uniform() * 55, 1),
+        "recent_count.team" => :rand.uniform(60)
+      })
+
+      # Base set (index 0): the cluster machine + ip
+      base_at = set_timestamp(now, 0)
+
+      insert_smurf_key_at(user.id, "hw1", machine.hw1, base_at)
+      insert_smurf_key_at(user.id, "hw2", machine.hw2, base_at)
+      insert_smurf_key_at(user.id, "ip", ip, base_at)
+
+      unless control? do
+        # Extra key sets drawn from the shared pools, each older than the
+        # one before it; duplicates within this user's own sets are dropped
+        extra_sets =
+          [
+            machine_draws
+            |> Enum.slice(index * 3, :rand.uniform(3))
+            |> Enum.reject(fn p -> p == machine end)
+            |> Enum.uniq()
+            |> Enum.map(fn p -> {:machine, p} end),
+            ip_draws
+            |> Enum.slice(index * 2, 1 + :rand.uniform(2))
+            |> Enum.reject(fn v -> v == ip end)
+            |> Enum.uniq()
+            |> Enum.map(fn v -> {:ip, v} end)
+          ]
+          |> List.flatten()
+
+        extra_sets
+        |> Enum.with_index(1)
+        |> Enum.each(fn {item, set_index} ->
+          at = set_timestamp(now, set_index)
+
+          case item do
+            {:machine, extra_machine} ->
+              insert_smurf_key_at(user.id, "hw1", extra_machine.hw1, at)
+              insert_smurf_key_at(user.id, "hw2", extra_machine.hw2, at)
+
+            {:ip, value} ->
+              insert_smurf_key_at(user.id, "ip", value, at)
+          end
+        end)
+      end
+
+      # Varied recent activity so date-based columns sort meaningfully
+      login_time =
+        DateTime.utc_now()
+        |> DateTime.shift(day: -:rand.uniform(21), hour: -:rand.uniform(24))
+        |> DateTime.truncate(:second)
+
+      user
+      |> Ecto.Changeset.change(
+        last_login: login_time,
+        last_played: login_time,
+        last_logout: DateTime.shift(login_time, hour: 1 + :rand.uniform(5))
+      )
+      |> Repo.update!()
+    end)
+
+    IO.puts("Created #{length(cluster_members)} interlinked smurf-cluster accounts")
+  end
+
   defp time_convert(t) do
     t
     |> DateTime.to_unix()
