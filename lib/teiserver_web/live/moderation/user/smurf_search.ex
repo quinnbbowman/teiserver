@@ -10,6 +10,10 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
 
   import Teiserver.Logging.Helpers, only: [add_audit_log: 3]
 
+  @default_sort_column "last_login"
+  @sort_dir_asc_by_default ~w(name email client)
+  @epoch ~N[1970-01-01 00:00:00]
+
   @impl LiveView
   def mount(_params, _session, socket) do
     {:ok, socket}
@@ -58,6 +62,21 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
       user_id: id
     )
     |> noreply()
+  end
+
+  @impl LiveView
+  def handle_event("sort", %{"column" => column}, socket) do
+    {new_column, new_dir} =
+      case {socket.assigns[:sort_column], socket.assigns[:sort_dir]} do
+        {^column, :asc} -> {column, :desc}
+        {^column, :desc} -> {column, :asc}
+        _ -> {column, default_sort_dir(column)}
+      end
+
+    {:noreply,
+     socket
+     |> assign(sort_column: new_column, sort_dir: new_dir)
+     |> reapply_sort()}
   end
 
   defp get_smurf_data(%Socket{assigns: assigns} = socket) do
@@ -158,7 +177,85 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
       all_user_keys: all_user_keys,
       stats_map: stats_map,
       games_allied: games_allied,
-      games_vs: games_vs
+      games_vs: games_vs,
+      sort_column: @default_sort_column,
+      sort_dir: :desc
     )
+    |> reapply_sort()
+  end
+
+  # Sorting is done here, on the already assembled rows, rather than in the
+  # queries - the result set is materialised in full anyway (limit: :infinity)
+  # and combines data from several sources (stats, games, key matches).
+  defp reapply_sort(%{assigns: assigns} = socket) do
+    sorter =
+      case assigns.sort_dir do
+        :asc -> &<=/2
+        _ -> &>=/2
+      end
+
+    sorted_users =
+      Enum.sort_by(
+        assigns.users,
+        fn user -> sort_key(user, assigns.sort_column, assigns) end,
+        sorter
+      )
+
+    assign(socket, sorted_users: sorted_users)
+  end
+
+  defp sort_key(user, column, assigns) do
+    stats = Map.get(assigns.stats_map, user.id, %{})
+
+    case column do
+      "name" -> user.name || ""
+      "email" -> user.email || ""
+      "client" -> user.data["lobby_client"] || ""
+      "winrate" -> numeric_stat(stats["win_rate.team"])
+      "recents" -> numeric_stat(stats["recent_count.team"])
+      "playtime" -> numeric_stat(stats["player_minutes"])
+      "allied" -> Map.get(assigns.games_allied, user.id, 0)
+      "vs" -> Map.get(assigns.games_vs, user.id, 0)
+      "last_login" -> to_naive(user.last_login)
+      "registered" -> to_naive(user.inserted_at)
+      key_type -> if Map.has_key?(assigns.key_lookup, {key_type, user.id}), do: 1, else: 0
+    end
+  end
+
+  defp numeric_stat(value) when is_number(value), do: value
+  defp numeric_stat(_), do: -1
+
+  defp to_naive(%DateTime{} = dt), do: DateTime.to_naive(dt)
+  defp to_naive(%NaiveDateTime{} = dt), do: dt
+  defp to_naive(_), do: @epoch
+
+  defp default_sort_dir(column) do
+    if column in @sort_dir_asc_by_default, do: :asc, else: :desc
+  end
+
+  attr :label, :string, required: true
+  attr :column, :string, required: true
+  attr :current, :string, default: nil
+  attr :dir, :atom, default: :desc
+
+  def sortable_th(assigns) do
+    ~H"""
+    <th class="py-0 sortable-header">
+      <button
+        type="button"
+        class="btn btn-sm btn-link p-0 text-uppercase"
+        style="font-size: 0.8rem;"
+        phx-click="sort"
+        phx-value-column={@column}
+      >
+        {@label}
+        <i
+          :if={@current == @column}
+          class={"fa-solid #{if @dir == :asc, do: ~s|fa-arrow-up|, else: ~s|fa-arrow-down|}"}
+        >
+        </i>
+      </button>
+    </th>
+    """
   end
 end

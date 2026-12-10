@@ -62,22 +62,28 @@
   <table class="table table-sm">
     <thead>
       <tr>
-        <th colspan="2">Name/Domain</th>
-        <th>Client</th>
+        <.sortable_th label="Name" column="name" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="Email" column="email" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="Client" column="client" current={@sort_column} dir={@sort_dir} />
         <th>Status</th>
 
-        <th>Winrate</th>
-        <th>Recents</th>
-        <th>Play time</th>
-        <th>games allied</th>
-        <th>games vs</th>
+        <.sortable_th label="Winrate" column="winrate" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="Recents" column="recents" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="Play time" column="playtime" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="games allied" column="allied" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="games vs" column="vs" current={@sort_column} dir={@sort_dir} />
 
         <%= for type <- @key_types do %>
-          <th>{short_name[type] || type}</th>
+          <.sortable_th
+            label={short_name[type] || type}
+            column={type}
+            current={@sort_column}
+            dir={@sort_dir}
+          />
         <% end %>
 
-        <th>Last login</th>
-        <th>Registered</th>
+        <.sortable_th label="Last login" column="last_login" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th label="Registered" column="registered" current={@sort_column} dir={@sort_dir} />
 
         <%= if @moderator? do %>
           <th colspan="3">&nbsp;</th>
@@ -137,7 +143,7 @@
         <td colspan="18" style="height: 5px;"></td>
       </tr>
 
-      <%= for user <- @users do %>
+      <%= for user <- @sorted_users do %>
         <% user_stats = @stats_map[user.id]
         games_allied = @games_allied[user.id]
         games_vs = @games_vs[user.id] %>
