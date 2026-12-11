@@ -30,6 +30,23 @@ defmodule TeiserverWeb.Live.ModerationLive.User.SmurfSearchTest do
     |> render_click()
   end
 
+  defp insert_key_at(user, type, value, %DateTime{} = at) do
+    {:ok, key} = Account.create_smurf_key(user.id, type, value)
+    key |> Ecto.Changeset.change(last_updated: at) |> Repo.update!()
+  end
+
+  # Values in the Key list table (the tbody holding the toggle checkboxes),
+  # top to bottom.
+  defp key_list_order(html) do
+    html
+    |> String.split("<tbody")
+    |> Enum.find(fn part -> part =~ "toggle_key" end)
+    |> then(fn body ->
+      Regex.scan(~r{<td>\s*(order_probe_[a-z]+)\s*</td>}, body || "")
+      |> Enum.map(fn [_, value] -> value end)
+    end)
+  end
+
   # Smurf key type ids are cached in Teiserver's app cache (outside test
   # transactions). If a sandboxed test transaction creates a type, the
   # rollback leaves a stale id in the cache and later tests hit FK
@@ -170,6 +187,32 @@ defmodule TeiserverWeb.Live.ModerationLive.User.SmurfSearchTest do
                "toggle_probe_aaa",
                "toggle_probe_mmm"
              ]
+    end
+
+    test "key list stays newest-first and in stable order across toggles", %{conn: conn} do
+      target = GeneralTestLib.make_user(%{"name" => "order_probe_target"})
+
+      # aaa newest; mmm and zzz share a timestamp (key sets do this in fakedata)
+      insert_key_at(target, "ip", "order_probe_aaa", ~U[2026-06-01 00:00:00Z])
+      insert_key_at(target, "wb1", "order_probe_mmm", ~U[2026-03-01 00:00:00Z])
+      insert_key_at(target, "client_app_hash", "order_probe_zzz", ~U[2026-03-01 00:00:00Z])
+
+      {:ok, view, html} = live(conn, ~p"/moderation/users/#{target.id}/smurf_search")
+
+      # Ties on last_updated fall back to newest id first (deterministic)
+      expected = ["order_probe_aaa", "order_probe_zzz", "order_probe_mmm"]
+      assert key_list_order(html) == expected
+
+      # Toggling rows must not shuffle the list (updates move the row
+      # physically in postgres; order has to come from the sort, not the heap)
+      html = view |> element(~s{input[data-key-type="wb1"]}) |> render_click()
+      assert key_list_order(html) == expected
+
+      html = view |> element(~s{input[data-key-type="client_app_hash"]}) |> render_click()
+      assert key_list_order(html) == expected
+
+      html = view |> element(~s{input[data-key-master]}) |> render_click()
+      assert key_list_order(html) == expected
     end
   end
 

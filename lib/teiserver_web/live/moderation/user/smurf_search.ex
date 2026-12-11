@@ -115,6 +115,11 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
         preload: [:type],
         order_by: "Newest first"
       )
+      # SQL ORDER BY last_updated alone leaves ties unordered (key sets share
+      # a timestamp), and toggling a key moves its row physically, shuffling
+      # tied rows between queries. Sort with id as tiebreaker so the visible
+      # order is newest-first and stable across toggles.
+      |> Enum.sort_by(&{&1.last_updated, &1.id}, &>=/2)
 
     key_count_by_type_name =
       all_user_keys
