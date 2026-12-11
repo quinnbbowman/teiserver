@@ -1,6 +1,7 @@
 defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
   @moduledoc false
   alias Teiserver.Account
+  alias Teiserver.Account.SmurfKey
   alias Teiserver.Account.UserLib
   alias Teiserver.Account.UserQueries
   alias Teiserver.Battle
@@ -79,6 +80,29 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
      |> reapply_sort()}
   end
 
+  @impl LiveView
+  def handle_event("toggle_key", %{"id" => id, "enabled" => enabled}, socket) do
+    key = Repo.get(SmurfKey, id)
+
+    if key && key.user_id == socket.assigns.user.id do
+      {:ok, _} = key |> Ecto.Changeset.change(active: enabled == "true") |> Repo.update()
+      {:noreply, get_smurf_data(socket)}
+    else
+      {:noreply, put_flash(socket, :error, "Unable to find that key")}
+    end
+  end
+
+  @impl LiveView
+  def handle_event("toggle_all_keys", %{"enabled" => enabled}, socket) do
+    enabled? = enabled == "true"
+
+    Enum.each(socket.assigns.all_user_keys, fn key ->
+      {:ok, _} = key |> Ecto.Changeset.change(active: enabled?) |> Repo.update()
+    end)
+
+    {:noreply, get_smurf_data(socket)}
+  end
+
   defp get_smurf_data(%Socket{assigns: assigns} = socket) do
     %{user: user} = assigns
 
@@ -102,7 +126,21 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
       all_user_keys
       |> Map.new(fn k -> {k.value, k} end)
 
-    matching_keys = Account.smurf_search(user)
+    # Page-level filter only: Account.smurf_search/1 is shared with the ban
+    # flow, admin pages and coordinator commands, so the enable/disable
+    # toggle must not change what it returns - we just drop the match groups
+    # whose driving key (on this user) has been disabled here.
+    active_key_pairs =
+      all_user_keys
+      |> Enum.filter(& &1.active)
+      |> MapSet.new(fn k -> {k.type.name, k.value} end)
+
+    matching_keys =
+      user
+      |> Account.smurf_search()
+      |> Enum.filter(fn {{type, value}, _matches} ->
+        MapSet.member?(active_key_pairs, {type, value})
+      end)
 
     key_types =
       matching_keys
@@ -178,8 +216,9 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
       stats_map: stats_map,
       games_allied: games_allied,
       games_vs: games_vs,
-      sort_column: @default_sort_column,
-      sort_dir: :desc
+      all_keys_active: all_user_keys != [] && Enum.all?(all_user_keys, & &1.active),
+      sort_column: socket.assigns[:sort_column] || @default_sort_column,
+      sort_dir: socket.assigns[:sort_dir] || :desc
     )
     |> reapply_sort()
   end

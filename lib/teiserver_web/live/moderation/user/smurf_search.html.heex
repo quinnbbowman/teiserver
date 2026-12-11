@@ -82,8 +82,18 @@
           />
         <% end %>
 
-        <.sortable_th label="Last login" column="last_login" current={@sort_column} dir={@sort_dir} />
-        <.sortable_th label="Registered" column="registered" current={@sort_column} dir={@sort_dir} />
+        <.sortable_th
+          label="Last login"
+          column="last_login"
+          current={@sort_column}
+          dir={@sort_dir}
+        />
+        <.sortable_th
+          label="Registered"
+          column="registered"
+          current={@sort_column}
+          dir={@sort_dir}
+        />
 
         <%= if @moderator? do %>
           <th colspan="3">&nbsp;</th>
@@ -262,11 +272,25 @@
   </div>
 
   <div :if={@moderator?} class="mt-4">
-    <h4>Key list</h4>
+    <h4>
+      Key list
+      <label class="ms-3 fw-normal small align-middle">
+        <input
+          type="checkbox"
+          class="form-check-input me-1"
+          checked={@all_keys_active}
+          disabled={@all_user_keys == []}
+          data-key-master="true"
+          phx-click="toggle_all_keys"
+          phx-value-enabled={to_string(!@all_keys_active)}
+        /> All
+      </label>
+    </h4>
     <div class="table-responsive">
       <table class="table table-sm">
         <thead>
           <tr>
+            <th>Use</th>
             <th>Type</th>
             <th>Value</th>
             <th>Updated</th>
@@ -276,6 +300,17 @@
         <tbody>
           <%= for key <- @all_user_keys do %>
             <tr>
+              <td>
+                <input
+                  type="checkbox"
+                  class="form-check-input"
+                  checked={key.active}
+                  data-key-type={key.type.name}
+                  phx-click="toggle_key"
+                  phx-value-id={key.id}
+                  phx-value-enabled={to_string(!key.active)}
+                />
+              </td>
               <td>
                 <i class={"fa-fw fa-solid #{type_icons[key.type.name]} text-#{type_colours[key.type.name]}"}>
                 </i>

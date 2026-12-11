@@ -7,6 +7,7 @@ defmodule Teiserver.Account.SmurfKey do
     belongs_to :type, Teiserver.Account.SmurfKeyType
     field :value, :string
     field :last_updated, :utc_datetime
+    field :active, :boolean, default: true
   end
 
   @doc """
@@ -19,7 +20,7 @@ defmodule Teiserver.Account.SmurfKey do
       |> trim_strings(~w(value)a)
 
     struct
-    |> cast(params, ~w(value type_id user_id last_updated)a)
+    |> cast(params, ~w(value type_id user_id last_updated active)a)
     |> validate_required(~w(value type_id user_id last_updated)a)
   end
 
