@@ -68,3 +68,6 @@ runtime/
 /source_deploy.tar.gz
 /bin
 .vscode/launch.json
+
+# AI agent working notes (local only)
+ai_agent_information/
